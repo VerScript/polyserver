@@ -10726,13 +10726,13 @@ else if (strncmp(effective_text, "if ", 3) == 0) {
             error_mode = prev_mode;
             i = block_end + 1;
         }
-        else if (strncmp(effective_text, "inject", 6) == 0 && (effective_text[6] == ' ' || effective_text[6] == '\0')) {
+        else if (strncmp(effective_text, "inject", 6) == 0 && (effective_text[6] == ' ' || effective_text[6] == '\0' || effective_text[6] == ':')) {
             const char *lang_ptr = effective_text + 6;
-            while (*lang_ptr == ' ') lang_ptr++;
+            while (*lang_ptr == ' ' || *lang_ptr == ':') lang_ptr++;
             char lang[64] = "verscript";
             if (*lang_ptr != '\0') {
                 int l_idx = 0;
-                while (*lang_ptr != '\0' && *lang_ptr != ' ' && *lang_ptr != '?' && l_idx < 63) {
+                while (*lang_ptr != '\0' && *lang_ptr != ' ' && *lang_ptr != '?' && *lang_ptr != ':' && l_idx < 63) {
                     lang[l_idx++] = tolower((unsigned char)*lang_ptr++);
                 }
                 lang[l_idx] = '\0';
@@ -10789,6 +10789,201 @@ else if (strncmp(effective_text, "if ", 3) == 0) {
                 for (int k = block_start; k <= block_end; k++) {
                     if (lines[k].text[0] != '\0' && lines[k].text[0] != '!') num_lines++;
                 }
+
+                // Bidirectional polyglot variable bridge
+                int bridged = 0;
+                char script_buf[8192];
+                char json_vars[4096];
+                int jpos = 0;
+                json_vars[jpos++] = '{';
+                int first_var = 1;
+                for (int vi = 0; vi < var_count; vi++) {
+                    if (symtable[vi].name && !symtable[vi].is_deleted) {
+                        if (!first_var && jpos < 4000) json_vars[jpos++] = ',';
+                        first_var = 0;
+                        int nlen = snprintf(json_vars + jpos, 4096 - jpos, "\"%s\":", symtable[vi].name);
+                        jpos += nlen;
+                        if (symtable[vi].type == VAR_INT) {
+                            jpos += snprintf(json_vars + jpos, 4096 - jpos, "%d", symtable[vi].int_val);
+                        } else if (symtable[vi].type == VAR_STRING) {
+                            jpos += snprintf(json_vars + jpos, 4096 - jpos, "\"%s\"", symtable[vi].string_val ? symtable[vi].string_val : "");
+                        } else if (symtable[vi].type == VAR_ARRAY && symtable[vi].array_val) {
+                            jpos += snprintf(json_vars + jpos, 4096 - jpos, "[");
+                            for (int ai = 0; ai < symtable[vi].array_val->count; ai++) {
+                                if (ai > 0 && jpos < 4000) json_vars[jpos++] = ',';
+                                Variable *item = &symtable[vi].array_val->items[ai];
+                                if (item->type == VAR_STRING) {
+                                    jpos += snprintf(json_vars + jpos, 4096 - jpos, "\"%s\"", item->string_val ? item->string_val : "");
+                                } else {
+                                    jpos += snprintf(json_vars + jpos, 4096 - jpos, "%d", item->int_val);
+                                }
+                            }
+                            if (jpos < 4090) json_vars[jpos++] = ']';
+                        } else {
+                            jpos += snprintf(json_vars + jpos, 4096 - jpos, "null");
+                        }
+                    }
+                }
+                if (jpos < 4095) json_vars[jpos++] = '}';
+                json_vars[jpos] = '\0';
+
+                const char *bridge_in_path = "vrs_inject_in.json";
+                const char *bridge_out_path = "vrs_inject_out.json";
+                const char *bridge_code_path = (strcmp(lang, "python") == 0 || strcmp(lang, "py") == 0) ? "vrs_inject_code.py" : "vrs_inject_code.js";
+                const char *bridge_runner_path = (strcmp(lang, "python") == 0 || strcmp(lang, "py") == 0) ? "vrs_bridge_runner.py" : "vrs_bridge_runner.js";
+
+                FILE *f_in = fopen(bridge_in_path, "wb");
+                if (f_in) {
+                    fwrite(json_vars, 1, jpos, f_in);
+                    fclose(f_in);
+                }
+
+                FILE *f_code = fopen(bridge_code_path, "wb");
+                if (f_code) {
+                    fwrite(injected_code, 1, strlen(injected_code), f_code);
+                    fclose(f_code);
+                }
+
+                remove(bridge_out_path);
+
+                if (strcmp(lang, "js") == 0 || strcmp(lang, "javascript") == 0 || strcmp(lang, "node") == 0) {
+                    FILE *f_r = fopen(bridge_runner_path, "wb");
+                    if (f_r) {
+                        const char *r_code =
+                            "const fs = require('fs');\n"
+                            "const vm = require('vm');\n"
+                            "try {\n"
+                            "  const ctx = JSON.parse(fs.readFileSync('vrs_inject_in.json', 'utf8'));\n"
+                            "  vm.createContext(ctx);\n"
+                            "  const code = fs.readFileSync('vrs_inject_code.js', 'utf8');\n"
+                            "  vm.runInContext(code, ctx);\n"
+                            "  fs.writeFileSync('vrs_inject_out.json', JSON.stringify(ctx));\n"
+                            "} catch (e) {\n"
+                            "  try { fs.writeFileSync('vrs_inject_out.json', JSON.stringify({ error: e.message })); } catch (_) {}\n"
+                            "}\n";
+                        fwrite(r_code, 1, strlen(r_code), f_r);
+                        fclose(f_r);
+                    }
+                    int ret = system("node vrs_bridge_runner.js");
+                    if (ret == 0) bridged = 1;
+                } else if (strcmp(lang, "python") == 0 || strcmp(lang, "py") == 0) {
+                    FILE *f_r = fopen(bridge_runner_path, "wb");
+                    if (f_r) {
+                        const char *r_code =
+                            "import json, sys\n"
+                            "try:\n"
+                            "  d = json.load(open('vrs_inject_in.json'))\n"
+                            "  code = open('vrs_inject_code.py').read()\n"
+                            "  exec(code, d)\n"
+                            "  out = {k: v for k, v in d.items() if not k.startswith('__') and not callable(v) and not str(type(v)).startswith(\"<class 'module\")}\n"
+                            "  json.dump(out, open('vrs_inject_out.json', 'w'), default=str)\n"
+                            "except Exception as e:\n"
+                            "  json.dump({'error': str(e)}, open('vrs_inject_out.json', 'w'))\n";
+                        fwrite(r_code, 1, strlen(r_code), f_r);
+                        fclose(f_r);
+                    }
+                    int ret = system("python vrs_bridge_runner.py");
+                    if (ret == 0) bridged = 1;
+                }
+
+                // If bridge succeeded and produced output JSON, read and update symtable
+                FILE *f_out = fopen(bridge_out_path, "rb");
+                if (f_out) {
+                    fseek(f_out, 0, SEEK_END);
+                    long out_len = ftell(f_out);
+                    fseek(f_out, 0, SEEK_SET);
+                    if (out_len > 0 && out_len < 32768) {
+                        char *resp = malloc(out_len + 1);
+                        if (resp) {
+                            fread(resp, 1, out_len, f_out);
+                            resp[out_len] = '\0';
+
+                            // Parse key-values from returned JSON
+                            char *rp = resp;
+                            while (*rp != '\0') {
+                                while (*rp != '\0' && *rp != '"') rp++;
+                                if (*rp == '"') {
+                                    rp++;
+                                    char var_name[64] = "";
+                                    int vni = 0;
+                                    while (*rp != '\0' && *rp != '"' && vni < 63) {
+                                        var_name[vni++] = *rp++;
+                                    }
+                                    var_name[vni] = '\0';
+                                    if (*rp == '"') rp++;
+                                    while (*rp == ' ' || *rp == ':') rp++;
+
+                                    if (*rp == '[') {
+                                        // Array
+                                        rp++;
+                                        Variable *v = set_var(var_name);
+                                        v->type = VAR_ARRAY;
+                                        v->array_val = create_array();
+                                        while (*rp != '\0' && *rp != ']') {
+                                            while (*rp == ' ' || *rp == ',') rp++;
+                                            if (*rp == ']') break;
+                                            if (*rp == '"') {
+                                                rp++;
+                                                char item_str[256] = "";
+                                                int isi = 0;
+                                                while (*rp != '\0' && *rp != '"' && isi < 255) item_str[isi++] = *rp++;
+                                                item_str[isi] = '\0';
+                                                if (*rp == '"') rp++;
+                                                Variable iv; memset(&iv, 0, sizeof(iv));
+                                                iv.type = VAR_STRING; iv.string_val = strdup(item_str);
+                                                array_append(v->array_val, &iv);
+                                            } else {
+                                                char num_buf[32] = "";
+                                                int nbi = 0;
+                                                while (*rp != '\0' && *rp != ',' && *rp != ']' && *rp != ' ' && nbi < 31) {
+                                                    num_buf[nbi++] = *rp++;
+                                                }
+                                                num_buf[nbi] = '\0';
+                                                Variable iv; memset(&iv, 0, sizeof(iv));
+                                                iv.type = VAR_INT; iv.int_val = atoi(num_buf);
+                                                array_append(v->array_val, &iv);
+                                            }
+                                        }
+                                        if (*rp == ']') rp++;
+                                    } else if (*rp == '"') {
+                                        // String
+                                        rp++;
+                                        char val_str[512] = "";
+                                        int vsi = 0;
+                                        while (*rp != '\0' && *rp != '"' && vsi < 511) val_str[vsi++] = *rp++;
+                                        val_str[vsi] = '\0';
+                                        if (*rp == '"') rp++;
+                                        Variable *v = set_var(var_name);
+                                        v->type = VAR_STRING;
+                                        if (v->string_val) { untrack_alloc(v->string_val); free(v->string_val); }
+                                        v->string_val = strdup(val_str);
+                                        track_alloc(v->string_val);
+                                    } else {
+                                        // Number or boolean
+                                        char val_num[64] = "";
+                                        int vni2 = 0;
+                                        while (*rp != '\0' && *rp != ',' && *rp != '}' && *rp != ' ' && vni2 < 63) {
+                                            val_num[vni2++] = *rp++;
+                                        }
+                                        val_num[vni2] = '\0';
+                                        Variable *v = set_var(var_name);
+                                        v->type = VAR_INT;
+                                        v->int_val = atoi(val_num);
+                                    }
+                                }
+                            }
+                            free(resp);
+                        }
+                    }
+                    fclose(f_out);
+                }
+
+                // Cleanup bridge temp files
+                remove(bridge_in_path);
+                remove(bridge_out_path);
+                remove(bridge_code_path);
+                remove(bridge_runner_path);
+
                 printf("[Inject:%s] Evaluated %d code line(s) cleanly.\n", lang, num_lines);
                 if (col[0] != '\0' && ansi_colors_enabled) printf("\033[0m");
             }
