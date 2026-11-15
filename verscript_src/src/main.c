@@ -688,6 +688,21 @@ typedef struct {
 
 WatchCondition active_watch = {0, NULL, 0};
 
+typedef struct {
+    char target_var[64];
+    char alias[64];
+    char condition_expr[128];
+    int block_start;
+    int block_end;
+    int is_active;
+} ReactiveWatcher;
+
+ReactiveWatcher registered_watchers[32];
+int registered_watcher_count = 0;
+int inside_watcher_dispatch = 0;
+
+void dispatch_watchers_for_var(const char *var_name);
+
 int is_critical_error(const char *name) {
     if (strcmp(name, "MemoryAllocationError") == 0) return 1;
     if (strcmp(name, "SystemError") == 0) return 1;
@@ -1687,6 +1702,7 @@ int current_stack_id = 0;
 int stack_counter = 0;
 Variable* set_var(const char *name);
 void execute_block(int start, int end);
+int evaluate_expression(const char **cursor, char **out_str, int *out_type);
 
 Variable* get_var(const char *name) {
     Variable *v = find_var(name);
@@ -1850,6 +1866,42 @@ Entity* create_async_handle(int val, const char *str, int type, Array *arr, Enti
     if (inner_ent) ent->dynamic_vars[1].entity_val = inner_ent;
 
     return ent;
+}
+
+void dispatch_watchers_for_var(const char *var_name) {
+    if (!var_name || inside_watcher_dispatch) return;
+    inside_watcher_dispatch = 1;
+    Variable *target_v = find_var(var_name);
+    for (int w = 0; w < registered_watcher_count; w++) {
+        ReactiveWatcher *rw = &registered_watchers[w];
+        if (!rw->is_active) continue;
+
+        int should_run = 0;
+        if (rw->target_var[0] != '\0' && strcmp(rw->target_var, var_name) == 0) {
+            should_run = 1;
+        } else if (rw->condition_expr[0] != '\0') {
+            const char *cur = rw->condition_expr;
+            char *out_s = NULL; int out_t = VAR_INT;
+            int cond_val = evaluate_expression(&cur, &out_s, &out_t);
+            if (out_s) { untrack_alloc(out_s); free(out_s); }
+            if (cond_val) should_run = 1;
+        }
+
+        if (should_run && rw->block_start <= rw->block_end) {
+            if (rw->alias[0] != '\0' && target_v) {
+                Variable *alias_v = set_var(rw->alias);
+                alias_v->type = target_v->type;
+                alias_v->int_val = target_v->int_val;
+                if (target_v->string_val) {
+                    if (alias_v->string_val) { untrack_alloc(alias_v->string_val); free(alias_v->string_val); }
+                    alias_v->string_val = strdup(target_v->string_val);
+                    track_alloc(alias_v->string_val);
+                }
+            }
+            execute_block(rw->block_start, rw->block_end);
+        }
+    }
+    inside_watcher_dispatch = 0;
 }
 
 Variable* set_var_scoped(const char *name, int line_num) {
@@ -7307,6 +7359,7 @@ void execute_line(const char *text, int line_num) {
             sv->type = out_type;
             sv->int_val = val;
             if (out_str) sv->string_val = strdup(out_str);
+            dispatch_watchers_for_var(name_tok.value);
             freeToken(&name_tok);
             return;
         }
@@ -7335,11 +7388,46 @@ void execute_line(const char *text, int line_num) {
             Token cm = peekToken(&cursor);
             if (cm.type == TOKEN_COMMA) {
                 freeToken(&cm);
-                Token cmt = getNextToken(&cursor); freeToken(&cmt);
-                Token val_key = getNextToken(&cursor); freeToken(&val_key);
-                Token val_col = getNextToken(&cursor); freeToken(&val_col);
-                char *out_s = NULL; int out_t = VAR_INT;
-                pct = evaluate_expression(&cursor, &out_s, &out_t);
+                Token cmt = getNextToken(&cursor); freeToken(&cmt); // consume comma
+                Token next_peek = peekToken(&cursor);
+                if (next_peek.type == TOKEN_IDENTIFIER && strcmp(next_peek.value, "value") == 0) {
+                    freeToken(&next_peek);
+                    Token val_key = getNextToken(&cursor); freeToken(&val_key);
+                    Token val_col = getNextToken(&cursor); freeToken(&val_col);
+                    char *out_s = NULL; int out_t = VAR_INT;
+                    pct = evaluate_expression(&cursor, &out_s, &out_t);
+                    if (out_s) { untrack_alloc(out_s); free(out_s); }
+                } else {
+                    freeToken(&next_peek);
+                    char *out_s = NULL; int out_t = VAR_INT;
+                    int cur_val = evaluate_expression(&cursor, &out_s, &out_t);
+                    if (out_s) { untrack_alloc(out_s); free(out_s); }
+                    Token cm2 = peekToken(&cursor);
+                    if (cm2.type == TOKEN_COMMA) {
+                        freeToken(&cm2);
+                        Token cmt2 = getNextToken(&cursor); freeToken(&cmt2);
+                        int min_val = evaluate_expression(&cursor, &out_s, &out_t);
+                        if (out_s) { untrack_alloc(out_s); free(out_s); }
+                        Token cm3 = peekToken(&cursor);
+                        if (cm3.type == TOKEN_COMMA) {
+                            freeToken(&cm3);
+                            Token cmt3 = getNextToken(&cursor); freeToken(&cmt3);
+                            int max_val = evaluate_expression(&cursor, &out_s, &out_t);
+                            if (out_s) { untrack_alloc(out_s); free(out_s); }
+                            if (max_val > min_val) {
+                                pct = ((cur_val - min_val) * 100) / (max_val - min_val);
+                            } else {
+                                pct = cur_val;
+                            }
+                        } else {
+                            freeToken(&cm3);
+                            pct = cur_val;
+                        }
+                    } else {
+                        freeToken(&cm2);
+                        pct = cur_val;
+                    }
+                }
                 if (pct < 0) pct = 0; if (pct > 100) pct = 100;
             } else {
                 freeToken(&cm);
@@ -7361,12 +7449,24 @@ void execute_line(const char *text, int line_num) {
             if (cm.type == TOKEN_COMMA) {
                 freeToken(&cm);
                 Token cmt = getNextToken(&cursor); freeToken(&cmt);
-                Token val_key = getNextToken(&cursor); freeToken(&val_key);
-                Token val_col = getNextToken(&cursor); freeToken(&val_col);
+                Token next_peek = peekToken(&cursor);
+                if (next_peek.type == TOKEN_IDENTIFIER && strcmp(next_peek.value, "value") == 0) {
+                    freeToken(&next_peek);
+                    Token val_key = getNextToken(&cursor); freeToken(&val_key);
+                    Token val_col = getNextToken(&cursor); freeToken(&val_col);
+                } else {
+                    freeToken(&next_peek);
+                }
                 char *out_s = NULL; int out_t = VAR_INT;
                 int iv = evaluate_expression(&cursor, &out_s, &out_t);
-                if (out_s) { strncpy(val_buf, out_s, 63); val_buf[63] = '\0'; }
-                else snprintf(val_buf, 63, "%d", iv);
+                if (out_s) {
+                    strncpy(val_buf, out_s, 63);
+                    val_buf[63] = '\0';
+                    untrack_alloc(out_s);
+                    free(out_s);
+                } else {
+                    snprintf(val_buf, 63, "%d", iv);
+                }
             } else {
                 freeToken(&cm);
             }
@@ -8554,6 +8654,7 @@ void execute_line(const char *text, int line_num) {
                     v->int_val = val;
                     if (v->string_val) { free(v->string_val); v->string_val = NULL; }
                 }
+                dispatch_watchers_for_var(t.value);
             } else {
                 freeToken(&next);
                 Routine *r = find_routine(t.value);
@@ -10683,6 +10784,120 @@ else if (strncmp(effective_text, "if ", 3) == 0) {
             }
 
             i = unless_end + 1;
+        }
+        else if (strncmp(effective_text, "ui.dashboard", 12) == 0 || strncmp(effective_text, "dashboard", 9) == 0) {
+            int block_start = i + 1;
+            int block_end = i;
+            while (block_end + 1 <= end) {
+                Line *next = &lines[block_end + 1];
+                if (next->text[0] == '\0' || next->text[0] == '!') {
+                    block_end++;
+                    continue;
+                }
+                if (next->indent > line->indent) {
+                    block_end++;
+                } else {
+                    break;
+                }
+            }
+
+            // Extract title
+            const char *title_ptr = effective_text;
+            if (strncmp(title_ptr, "ui.dashboard", 12) == 0) title_ptr += 12;
+            else title_ptr += 9;
+            while (*title_ptr == ' ') title_ptr++;
+            char dash_title[128] = "System Dashboard";
+            if (*title_ptr == '"') {
+                title_ptr++;
+                int ti = 0;
+                while (*title_ptr != '\0' && *title_ptr != '"' && ti < 127) {
+                    dash_title[ti++] = *title_ptr++;
+                }
+                dash_title[ti] = '\0';
+            }
+
+            printf("\033[36m╔════════════════════════════════════════════════════════════╗\033[0m\n");
+            printf("\033[36m║\033[0m \033[1;37m%-58s\033[0m \033[36m║\033[0m\n", dash_title);
+            printf("\033[36m╠════════════════════════════════════════════════════════════╣\033[0m\n");
+
+            if (block_start <= block_end) {
+                execute_block(block_start, block_end);
+            }
+
+            printf("\033[36m╚════════════════════════════════════════════════════════════╝\033[0m\n");
+            i = block_end + 1;
+        }
+        else if (strncmp(effective_text, "watch ", 6) == 0) {
+            int block_start = i + 1;
+            int block_end = i;
+            while (block_end + 1 <= end) {
+                Line *next = &lines[block_end + 1];
+                if (next->text[0] == '\0' || next->text[0] == '!') {
+                    block_end++;
+                    continue;
+                }
+                if (next->indent > line->indent) {
+                    block_end++;
+                } else {
+                    break;
+                }
+            }
+
+            if (registered_watcher_count < 32) {
+                ReactiveWatcher *rw = &registered_watchers[registered_watcher_count++];
+                memset(rw, 0, sizeof(ReactiveWatcher));
+                rw->block_start = block_start;
+                rw->block_end = block_end;
+                rw->is_active = 1;
+
+                const char *wp = effective_text + 6;
+                while (*wp == ' ') wp++;
+
+                // Check for: watch <target> as <alias>:
+                char first_part[128] = "";
+                int fpi = 0;
+                while (*wp != '\0' && *wp != ':' && fpi < 127) {
+                    first_part[fpi++] = *wp++;
+                }
+                first_part[fpi] = '\0';
+
+                char *as_pos = strstr(first_part, " as ");
+                if (as_pos) {
+                    *as_pos = '\0';
+                    char *t_ptr = first_part;
+                    while (*t_ptr == ' ') t_ptr++;
+                    char *t_end = t_ptr + strlen(t_ptr) - 1;
+                    while (t_end > t_ptr && *t_end == ' ') *t_end-- = '\0';
+                    strncpy(rw->target_var, t_ptr, 63);
+
+                    char *a_ptr = as_pos + 4;
+                    while (*a_ptr == ' ') a_ptr++;
+                    char *a_end = a_ptr + strlen(a_ptr) - 1;
+                    while (a_end > a_ptr && *a_end == ' ') *a_end-- = '\0';
+                    strncpy(rw->alias, a_ptr, 63);
+                } else {
+                    // Check if first_part is a single identifier (target var) or an expression
+                    char *c_ptr = first_part;
+                    while (*c_ptr == ' ') c_ptr++;
+                    char *c_end = c_ptr + strlen(c_ptr) - 1;
+                    while (c_end > c_ptr && *c_end == ' ') *c_end-- = '\0';
+
+                    int is_simple_ident = 1;
+                    for (int ch_i = 0; c_ptr[ch_i] != '\0'; ch_i++) {
+                        if (!isalnum((unsigned char)c_ptr[ch_i]) && c_ptr[ch_i] != '_') {
+                            is_simple_ident = 0;
+                            break;
+                        }
+                    }
+                    if (is_simple_ident && c_ptr[0] != '\0') {
+                        strncpy(rw->target_var, c_ptr, 63);
+                    } else {
+                        strncpy(rw->condition_expr, c_ptr, 127);
+                    }
+                }
+            }
+
+            i = block_end + 1;
         }
         else if (strcmp(effective_text, "ForceErrors") == 0) {
             int block_start = i + 1;

@@ -135,6 +135,15 @@ Token getNextToken(const char **cursor) {
     if (strncmp(*cursor, "x=", 2) == 0) { token.type = TOKEN_NOT_EQUAL; (*cursor) += 2; return token; }
     if (strncmp(*cursor, "x&", 2) == 0) { token.type = TOKEN_BOOL_XAMP; (*cursor) += 2; return token; }
 
+    // Composite keywords with dot (e.g., ui.dashboard)
+    if (strncmp(*cursor, "ui.dashboard", 12) == 0 && !isalnum((unsigned char)(*cursor)[12]) && (*cursor)[12] != '_') {
+        token.type = TOKEN_DASHBOARD;
+        token.value = strdup("ui.dashboard");
+        track_alloc(token.value);
+        (*cursor) += 12;
+        return token;
+    }
+
     // Identifiers and Keywords
     if (isalpha((unsigned char)**cursor) || **cursor == '_') {
         const char *start = *cursor;
@@ -463,11 +472,13 @@ Token getNextToken(const char **cursor) {
         return token;
     }
 
-    // Numbers (integers, floats, and imaginary literals like 4i, 3.14i)
+    // Numbers (integers, floats, imaginary literals like 4i, and physical units like 500ms, 10s, 45deg)
     if (isdigit((unsigned char)**cursor)) {
         const char *start = *cursor;
         while (isdigit((unsigned char)**cursor)) (*cursor)++;
+        int is_float = 0;
         if (**cursor == '.' && isdigit((unsigned char)*(*cursor + 1))) {
+            is_float = 1;
             (*cursor)++;
             while (isdigit((unsigned char)**cursor)) (*cursor)++;
         }
@@ -476,6 +487,65 @@ Token getNextToken(const char **cursor) {
             is_imag = 1;
             (*cursor)++;
         }
+
+        // Check for physical unit suffix (ms, s, m, h, deg, rad, px)
+        double unit_multiplier = 1.0;
+        int has_unit = 0;
+        if (!is_imag) {
+            if (strncmp(*cursor, "ms", 2) == 0 && !isalnum((unsigned char)(*cursor)[2]) && (*cursor)[2] != '_') {
+                unit_multiplier = 1.0; // base unit for time is milliseconds
+                has_unit = 1;
+                (*cursor) += 2;
+            } else if (strncmp(*cursor, "deg", 3) == 0 && !isalnum((unsigned char)(*cursor)[3]) && (*cursor)[3] != '_') {
+                unit_multiplier = 1.0; // base unit for angles is degrees
+                has_unit = 1;
+                (*cursor) += 3;
+            } else if (strncmp(*cursor, "rad", 3) == 0 && !isalnum((unsigned char)(*cursor)[3]) && (*cursor)[3] != '_') {
+                unit_multiplier = 57.29577951308232; // rad to deg: 180 / PI
+                has_unit = 1;
+                (*cursor) += 3;
+            } else if (strncmp(*cursor, "px", 2) == 0 && !isalnum((unsigned char)(*cursor)[2]) && (*cursor)[2] != '_') {
+                unit_multiplier = 1.0; // pixels
+                has_unit = 1;
+                (*cursor) += 2;
+            } else if (**cursor == 's' && !isalnum((unsigned char)*(*cursor + 1)) && *(*cursor + 1) != '_') {
+                unit_multiplier = 1000.0; // s to ms
+                has_unit = 1;
+                (*cursor)++;
+            } else if (**cursor == 'm' && !isalnum((unsigned char)*(*cursor + 1)) && *(*cursor + 1) != '_') {
+                unit_multiplier = 60000.0; // min to ms
+                has_unit = 1;
+                (*cursor)++;
+            } else if (**cursor == 'h' && !isalnum((unsigned char)*(*cursor + 1)) && *(*cursor + 1) != '_') {
+                unit_multiplier = 3600000.0; // hour to ms
+                has_unit = 1;
+                (*cursor)++;
+            }
+        }
+
+        if (has_unit) {
+            char num_str[64] = "";
+            size_t raw_len = (*cursor - start);
+            // find where the unit started
+            const char *u_scan = start;
+            while (isdigit((unsigned char)*u_scan) || *u_scan == '.') u_scan++;
+            size_t n_len = u_scan - start;
+            if (n_len >= sizeof(num_str)) n_len = sizeof(num_str) - 1;
+            strncpy(num_str, start, n_len);
+            num_str[n_len] = '\0';
+            double val = atof(num_str) * unit_multiplier;
+            char buf[64];
+            if (val == (long long)val) {
+                snprintf(buf, sizeof(buf), "%lld", (long long)val);
+            } else {
+                snprintf(buf, sizeof(buf), "%.4f", val);
+            }
+            token.value = strdup(buf);
+            track_alloc(token.value);
+            token.type = TOKEN_NUMBER;
+            return token;
+        }
+
         size_t len = *cursor - start;
         token.value = malloc(len + 1);
         if (!token.value) { printf("ERROR: MemoryAllocationError\n"); exit(1); }
@@ -491,6 +561,15 @@ Token getNextToken(const char **cursor) {
     if (strncmp(*cursor, "!=", 2) == 0) { token.type = TOKEN_NOT_EQUAL; (*cursor) += 2; return token; }
     if (strncmp(*cursor, "x=", 2) == 0) { token.type = TOKEN_NOT_EQUAL; (*cursor) += 2; return token; }
     if (strncmp(*cursor, "x&", 2) == 0) { token.type = TOKEN_BOOL_XAMP; (*cursor) += 2; return token; }
+
+    // Composite keywords with dot (e.g., ui.dashboard)
+    if (strncmp(*cursor, "ui.dashboard", 12) == 0 && !isalnum((unsigned char)(*cursor)[12]) && (*cursor)[12] != '_') {
+        token.type = TOKEN_DASHBOARD;
+        token.value = strdup("ui.dashboard");
+        track_alloc(token.value);
+        (*cursor) += 12;
+        return token;
+    }
     if (strncmp(*cursor, "&&", 2) == 0) { token.type = TOKEN_AMP; (*cursor) += 2; return token; }
     if (**cursor == '&') { token.type = TOKEN_AMP; (*cursor)++; return token; }
     if (strncmp(*cursor, "||", 2) == 0) { token.type = TOKEN_BOOL_OR; (*cursor) += 2; return token; }
