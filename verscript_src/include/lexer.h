@@ -192,6 +192,11 @@ typedef enum {
     TOKEN_CONE,
     TOKEN_TORUS,
     TOKEN_CANVAS,
+    TOKEN_STATE,
+    TOKEN_WATCH,
+    TOKEN_DASHBOARD,
+    TOKEN_METER,
+    TOKEN_STAT,
     TOKEN_EOF,
     TOKEN_ERROR
 } TokenType;

@@ -453,6 +453,11 @@ Token getNextToken(const char **cursor) {
         if (len == 4 && strncmp(start, "cone", 4) == 0) { token.type = TOKEN_CONE; return token; }
         if (len == 5 && strncmp(start, "torus", 5) == 0) { token.type = TOKEN_TORUS; return token; }
         if (len == 6 && strncmp(start, "canvas", 6) == 0) { token.type = TOKEN_CANVAS; return token; }
+        if (len == 5 && strncmp(start, "state", 5) == 0) { token.type = TOKEN_STATE; return token; }
+        if (len == 5 && strncmp(start, "watch", 5) == 0) { token.type = TOKEN_WATCH; return token; }
+        if (len == 9 && strncmp(start, "dashboard", 9) == 0) { token.type = TOKEN_DASHBOARD; return token; }
+        if (len == 5 && strncmp(start, "meter", 5) == 0) { token.type = TOKEN_METER; return token; }
+        if (len == 4 && strncmp(start, "stat", 4) == 0) { token.type = TOKEN_STAT; return token; }
 
         token.type = TOKEN_IDENTIFIER;
         return token;

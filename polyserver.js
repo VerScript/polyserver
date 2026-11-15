@@ -218,26 +218,24 @@ app.get('/status', (req, res) => {
 async function boot() {
     const { execSync } = require('child_process');
 
-    // Only update verscript_src if it is missing
-    if (!fs.existsSync(path.join(__dirname, 'verscript_src', 'src', 'main.c'))) {
-        console.log('[PolyServer] Fetching VerScript source repository...');
-        try {
-            const tempSrcDir = path.join(__dirname, 'verscript_src_temp');
-            await fetchRepoTarball('VerScript', tempSrcDir);
+    // Always ensure latest VerScript source files are fetched if online or on restart
+    console.log('[PolyServer] Checking VerScript source files...');
+    try {
+        const tempSrcDir = path.join(__dirname, 'verscript_src_temp');
+        await fetchRepoTarball('VerScript', tempSrcDir);
 
-            const { cpSync } = require('fs');
-            cpSync(path.join(tempSrcDir, 'Makefile'), path.join(__dirname, 'verscript_src', 'Makefile'));
-            cpSync(path.join(tempSrcDir, 'include'), path.join(__dirname, 'verscript_src', 'include'), { recursive: true, force: true });
-            cpSync(path.join(tempSrcDir, 'src'), path.join(__dirname, 'verscript_src', 'src'), { recursive: true, force: true });
-            if (fs.existsSync(path.join(tempSrcDir, 'stdlib'))) {
-                cpSync(path.join(tempSrcDir, 'stdlib'), path.join(__dirname, 'verscript_src', 'stdlib'), { recursive: true, force: true });
-            }
-
-            fs.rmSync(tempSrcDir, { recursive: true, force: true });
-            console.log('[PolyServer] VerScript source successfully updated.');
-        } catch (err) {
-            console.warn('[PolyServer] Failed to fetch VerScript source, will attempt to use existing:', err.message);
+        const { cpSync } = require('fs');
+        cpSync(path.join(tempSrcDir, 'Makefile'), path.join(__dirname, 'verscript_src', 'Makefile'));
+        cpSync(path.join(tempSrcDir, 'include'), path.join(__dirname, 'verscript_src', 'include'), { recursive: true, force: true });
+        cpSync(path.join(tempSrcDir, 'src'), path.join(__dirname, 'verscript_src', 'src'), { recursive: true, force: true });
+        if (fs.existsSync(path.join(tempSrcDir, 'stdlib'))) {
+            cpSync(path.join(tempSrcDir, 'stdlib'), path.join(__dirname, 'verscript_src', 'stdlib'), { recursive: true, force: true });
         }
+
+        fs.rmSync(tempSrcDir, { recursive: true, force: true });
+        console.log('[PolyServer] VerScript source successfully updated from GitHub.');
+    } catch (err) {
+        console.warn('[PolyServer] Using bundled VerScript source files:', err.message);
     }
 
     try {
